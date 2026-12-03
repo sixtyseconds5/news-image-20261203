@@ -1,374 +1,487 @@
-"""Draw the front page for Thursday 3 December 2026.
+#!/usr/bin/env python3
+"""Draw the front page for 3 December 2026: "The World in One Day".
 
-A deterministic newspaper-style poster built entirely from Pillow shapes:
-no network, no downloaded images, no randomness. Running gen_poster.py
-writes entry.png (1024x1024). Two runs produce identical bytes.
+Every mark on the page is drawn from plain shapes with Pillow. There are no
+photographs, no downloaded assets and no network access anywhere in this
+file. Run it and it rebuilds ``entry.png`` (1024 x 1024) next to itself.
 """
 
 import math
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-W, H = 1024, 1024
-PAPER = (247, 243, 234)
-INK = (26, 26, 26)
-RED = (164, 30, 34)
-BLUE = (31, 78, 121)
-GREY = (96, 90, 80)
-RULE = (26, 26, 26)
-LIGHT = (233, 226, 212)
-ORANGE = (214, 110, 30)
-GOLD = (176, 141, 45)
+# ---------------------------------------------------------------------------
+# Canvas and palette
+# ---------------------------------------------------------------------------
 
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+SIZE = 1024
+OUT_PATH = Path(__file__).resolve().parent / "entry.png"
+
+PAPER = (245, 240, 225)      # newsprint cream
+INK = (26, 26, 26)           # near-black for rules and text
+RED = (164, 30, 34)          # dateline red
+GREY = (96, 92, 84)          # secondary text
+FAINT = (122, 118, 110)      # captions and footer
+SKY = (216, 231, 240)        # pale blue used in the pictures
+TAN = (216, 203, 178)        # dusty top band of the lead picture
+SUN = (250, 205, 80)
+ORANGE = (240, 120, 30)
+DEEP_RED = (200, 40, 30)
+
+FONT_DIR = Path("/usr/share/fonts/truetype/dejavu")
 
 
-def font(path, size):
-    return ImageFont.truetype(path, size)
+def load_font(name, size):
+    """Load a DejaVu face; fall back to Pillow's built-in font if missing."""
+    try:
+        return ImageFont.truetype(str(FONT_DIR / name), size)
+    except OSError:
+        return ImageFont.load_default()
 
 
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap measured with the real font."""
-    words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        trial = (cur + " " + w).strip()
-        if draw.textlength(trial, font=fnt) <= max_w:
-            cur = trial
+class Fonts:
+    """All the typefaces the page uses, loaded once."""
+
+    def __init__(self):
+        self.masthead = load_font("DejaVuSerif-Bold.ttf", 66)
+        self.dateline = load_font("DejaVuSans-Bold.ttf", 21)
+        self.subtitle = load_font("DejaVuSerif.ttf", 17)
+        self.kicker = load_font("DejaVuSans-Bold.ttf", 18)
+        self.headline = load_font("DejaVuSerif-Bold.ttf", 40)
+        self.body = load_font("DejaVuSerif.ttf", 17)
+        self.source = load_font("DejaVuSerif.ttf", 14)
+        self.caption = load_font("DejaVuSerif.ttf", 14)
+        self.section = load_font("DejaVuSerif-Bold.ttf", 20)
+        self.place = load_font("DejaVuSans-Bold.ttf", 16)
+        self.brief_head = load_font("DejaVuSerif-Bold.ttf", 19)
+        self.brief_body = load_font("DejaVuSerif.ttf", 13)
+        self.also = load_font("DejaVuSans-Bold.ttf", 18)
+        self.bullet_lead = load_font("DejaVuSans-Bold.ttf", 15)
+        self.bullet = load_font("DejaVuSerif.ttf", 15)
+        self.footer = load_font("DejaVuSerif.ttf", 12)
+
+
+# ---------------------------------------------------------------------------
+# Text helpers
+# ---------------------------------------------------------------------------
+
+def text_width(draw, text, font):
+    return draw.textlength(text, font=font)
+
+
+def wrap_words(draw, text, font, max_width):
+    """Greedy word wrap; returns a list of lines that fit in max_width."""
+    lines = []
+    current = ""
+    for word in text.split():
+        trial = word if not current else current + " " + word
+        if text_width(draw, trial, font) <= max_width or not current:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
     return lines
 
 
-def para(draw, x, y, text, fnt, max_w, leading, fill=INK):
-    """Draw wrapped paragraph, return y after the last line."""
-    for line in wrap(draw, text, fnt, max_w):
-        draw.text((x, y), line, font=fnt, fill=fill)
+def draw_lines(draw, x, y, lines, font, leading, fill=INK):
+    """Draw stacked lines; returns the y just below the last line."""
+    for line in lines:
+        draw.text((x, y), line, font=font, fill=fill)
         y += leading
     return y
 
 
-def rule(draw, x0, y, x1, width=2, fill=RULE):
+def draw_wrapped(draw, x, y, text, font, max_width, leading, fill=INK):
+    """Wrap and draw a paragraph; returns the y just below it."""
+    return draw_lines(draw, x, y, wrap_words(draw, text, font, max_width),
+                      font, leading, fill)
+
+
+def draw_centred(draw, cx, y, text, font, fill=INK):
+    draw.text((cx - text_width(draw, text, font) / 2, y), text,
+              font=font, fill=fill)
+
+
+def draw_rule(draw, x0, x1, y, width=1, fill=INK):
     draw.line([(x0, y), (x1, y)], fill=fill, width=width)
 
 
-# ---------------------------------------------------------------- illustrations
-def draw_kyiv(d, x, y, w, h):
-    """Kyiv skyline: opera house dome, embassy with flag, drone and blast."""
-    d.rectangle([x, y, x + w, y + h], fill=(223, 232, 238), outline=INK, width=2)
-    # dusk sky band + sun
-    d.rectangle([x, y, x + w, y + 58], fill=(196, 178, 158))
-    d.ellipse([x + 18, y + 12, x + 48, y + 42], fill=(240, 200, 90))
-    # blast starburst, upper right
-    cx, cy = x + w - 78, y + 78
-    pts = []
-    for i in range(16):
-        ang = math.pi * i / 8
-        r = 50 if i % 2 == 0 else 23
-        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
-    d.polygon(pts, fill=(232, 120, 40), outline=(150, 40, 20), width=2)
-    d.ellipse([cx - 19, cy - 19, cx + 19, cy + 19], fill=(245, 190, 60))
-    d.ellipse([cx - 8, cy - 8, cx + 8, cy + 8], fill=(164, 30, 34))
-    # smoke puffs
-    for sx, sy, sr in [(cx - 56, cy - 32, 13), (cx - 36, cy - 50, 16),
-                       (cx + 42, cy - 38, 12), (cx + 60, cy - 16, 10)]:
-        d.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(120, 118, 112))
-    # drone silhouette, upper left
-    dx, dy = x + 66, y + 62
-    d.ellipse([dx - 16, dy - 8, dx + 16, dy + 8], fill=(70, 90, 110), outline=INK, width=2)
-    for ax, ay in [(dx - 26, dy - 16), (dx + 26, dy - 16), (dx - 26, dy + 16), (dx + 26, dy + 16)]:
-        d.line([(dx, dy), (ax, ay)], fill=INK, width=2)
-        d.line([(ax - 10, ay), (ax + 10, ay)], fill=INK, width=2)
-    # skyline: opera house with dome (left), embassy block (right)
-    base = y + h
-    # opera house
-    d.rectangle([x + 22, base - 92, x + 152, base], fill=(196, 164, 128), outline=INK, width=2)
-    d.polygon([(x + 30, base - 92), (x + 87, base - 132), (x + 144, base - 92)],
-              fill=(150, 50, 44), outline=INK, width=2)
-    d.ellipse([x + 72, base - 146, x + 102, base - 118], fill=(31, 78, 121), outline=INK, width=2)
-    for wx in (x + 38, x + 118):
-        d.rectangle([wx, base - 62, wx + 22, base - 34], fill=(220, 232, 238),
-                    outline=INK, width=2)
-    d.rectangle([x + 76, base - 58, x + 98, base], fill=(84, 58, 40), outline=INK, width=2)
-    # embassy block with flag
-    d.rectangle([x + 176, base - 118, x + 322, base], fill=(180, 176, 164),
-                outline=INK, width=2)
-    for fy in (base - 104, base - 74, base - 44):
-        for fx in (x + 190, x + 226, x + 262, x + 296):
-            d.rectangle([fx, fy, fx + 18, fy + 18], fill=(220, 232, 238),
-                        outline=INK, width=1)
-    d.line([(x + 186, base - 118), (x + 186, base - 152)], fill=INK, width=3)
-    d.polygon([(x + 186, base - 152), (x + 220, base - 144), (x + 186, base - 136)],
-              fill=(0, 0, 0))
-    d.polygon([(x + 186, base - 152), (x + 220, base - 144), (x + 186, base - 136)],
-              outline=(200, 160, 0), width=1)
-    # flames at the foot of the embassy
-    for fx, fh in [(x + 190, 16), (x + 216, 22), (x + 246, 14), (x + 276, 20)]:
-        d.polygon([(fx, base), (fx + 8, base - fh), (fx + 16, base)],
-                  fill=(232, 120, 40), outline=(150, 40, 20), width=1)
+# ---------------------------------------------------------------------------
+# Small pictures (all shapes, no photos)
+# ---------------------------------------------------------------------------
+
+def starburst(draw, cx, cy, outer, inner, points, fill):
+    """A jagged explosion star centred on (cx, cy)."""
+    verts = []
+    for i in range(points * 2):
+        radius = outer if i % 2 == 0 else inner
+        angle = math.pi * i / points - math.pi / 2
+        verts.append((cx + radius * math.cos(angle),
+                      cy + radius * math.sin(angle)))
+    draw.polygon(verts, fill=fill)
 
 
-def draw_train(d, x, y, w, h):
-    """Armoured train crossing a bridge (Beijing)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx, cy = x + w // 2, y + h // 2
-    # sky + sun
-    d.rectangle([x, y, x + w, y + 30], fill=(183, 205, 219))
-    d.ellipse([x + w - 26, y + 6, x + w - 10, y + 22], fill=(240, 200, 90))
-    # bridge
-    d.rectangle([x + 6, cy + 16, x + w - 6, cy + 24], fill=(120, 110, 96), outline=INK, width=1)
-    for bx in range(x + 12, x + w - 12, 16):
-        d.line([(bx, cy + 24), (bx, cy + 34)], fill=INK, width=2)
-    # locomotive + carriage
-    d.rectangle([cx - 38, cy - 16, cx + 6, cy + 16], fill=(31, 78, 121), outline=INK, width=2)
-    d.rectangle([cx + 10, cy - 12, cx + 40, cy + 16], fill=(70, 110, 150), outline=INK, width=2)
-    d.polygon([(cx - 38, cy - 16), (cx - 28, cy - 26), (cx + 6, cy - 26), (cx + 6, cy - 16)],
-              fill=(31, 78, 121), outline=INK, width=2)
-    for wx in (cx - 30, cx - 12, cx + 16, cx + 28):
-        d.rectangle([wx, cy - 8, wx + 10, cy + 2], fill=(220, 232, 238), outline=INK, width=1)
-    d.ellipse([cx - 26, cy + 10, cx - 16, cy + 20], fill=(20, 20, 20))
-    d.ellipse([cx + 24, cy + 10, cx + 34, cy + 20], fill=(20, 20, 20))
-    # red star on the locomotive
-    d.ellipse([cx - 22, cy - 26, cx - 10, cy - 14], fill=RED, outline=INK, width=1)
+def draw_lead_picture(draw, x, y, w, h):
+    """Central Kyiv under fire: houses, a drone, smoke and an explosion."""
+    draw.rectangle([x, y, x + w, y + h], fill=SKY, outline=INK, width=2)
+    # Dusty sky band along the top.
+    draw.rectangle([x, y, x + w, y + 52], fill=TAN)
+    # Sun, top left.
+    draw.ellipse([x + 22, y + 14, x + 54, y + 46], fill=SUN)
+    # Smoke puffs drifting over the rooftops.
+    for sx, sy, r in [(x + 268, y + 34, 17), (x + 296, y + 20, 13),
+                      (x + 330, y + 42, 12), (x + 240, y + 48, 10)]:
+        draw.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(150, 148, 142))
+    # Explosion over the tower block.
+    starburst(draw, x + 302, y + 78, 44, 20, 10, ORANGE)
+    starburst(draw, x + 302, y + 78, 28, 13, 10, DEEP_RED)
+    draw.ellipse([x + 290, y + 66, x + 314, y + 90], fill=(250, 205, 80))
+    # Drone, upper left.
+    dx, dy = x + 96, y + 62
+    draw.ellipse([dx - 16, dy - 5, dx + 16, dy + 5], fill=(70, 78, 88))
+    draw.ellipse([dx - 5, dy - 4, dx + 5, dy + 4], fill=(40, 46, 54))
+    for arm in (-1, 1):
+        draw.line([(dx + arm * 14, dy), (dx + arm * 34, dy - 8)],
+                  fill=INK, width=2)
+        draw.ellipse([dx + arm * 34 - 12, dy - 12, dx + arm * 34 + 12, dy - 4],
+                     fill=(120, 128, 136))
+    draw.line([(dx, dy + 5), (dx, dy + 16)], fill=INK, width=2)
+    # House with a red roof and a blue dome, left.
+    draw.rectangle([x + 28, y + 132, x + 148, y + h], fill=(198, 164, 120))
+    draw.polygon([(x + 18, y + 132), (x + 158, y + 132), (x + 88, y + 92)],
+                 fill=(150, 50, 45))
+    draw.ellipse([x + 74, y + 72, x + 102, y + 100], fill=(50, 70, 110))
+    draw.rectangle([x + 78, y + 168, x + 98, y + h], fill=(90, 60, 40))
+    for wx in (x + 40, x + 118):
+        draw.rectangle([wx, y + 148, wx + 18, y + 172], fill=(210, 228, 238),
+                       outline=INK, width=1)
+    # Grey tower block with a flag, right.
+    draw.rectangle([x + 182, y + 108, x + 340, y + h], fill=(172, 170, 162))
+    draw.line([(x + 316, y + 82), (x + 316, y + 108)], fill=INK, width=2)
+    draw.polygon([(x + 316, y + 82), (x + 338, y + 89), (x + 316, y + 96)],
+                 fill=INK)
+    for row in range(3):
+        for col in range(3):
+            wx = x + 196 + col * 48
+            wy = y + 122 + row * 28
+            draw.rectangle([wx, wy, wx + 26, wy + 18], fill=(214, 230, 240),
+                           outline=INK, width=1)
+    # Flames licking the bottom edge.
+    for fx in (x + 160, x + 196, x + 232, x + 268, x + 304):
+        draw.polygon([(fx - 12, y + h), (fx, y + h - 26), (fx + 12, y + h)],
+                     fill=ORANGE)
 
 
-def draw_boat(d, x, y, w, h):
-    """Overloaded boat on heavy waves (Mauritania)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx, cy = x + w // 2, y + h // 2
-    # sky
-    d.rectangle([x, y, x + w, y + 34], fill=(183, 205, 219))
-    # waves
-    for wy in (cy + 26, cy + 38):
-        for wx in range(x + 4, x + w - 4, 24):
-            d.arc([wx, wy - 8, wx + 24, wy + 8], start=180, end=360, fill=BLUE, width=3)
-    # hull, listing to one side
-    d.polygon([(cx - 38, cy - 4), (cx + 38, cy - 10), (cx + 30, cy + 16),
-               (cx - 30, cy + 18)], fill=(120, 84, 50), outline=INK, width=2)
-    # passengers
-    for px, py in [(cx - 26, cy - 12), (cx - 12, cy - 14), (cx + 2, cy - 14),
-                   (cx + 16, cy - 14), (cx + 28, cy - 12), (cx - 4, cy - 22)]:
-        d.ellipse([px - 4, py - 4, px + 4, py + 4], fill=(26, 26, 26))
-    # mast + tattered sail
-    d.line([(cx + 4, cy - 14), (cx + 4, cy - 38)], fill=INK, width=2)
-    d.polygon([(cx + 4, cy - 38), (cx + 24, cy - 26), (cx + 4, cy - 22)],
-              fill=(220, 220, 210), outline=INK, width=1)
+def frame_thumb(draw, x, y, size, bg):
+    draw.rectangle([x, y, x + size, y + size], fill=bg, outline=INK, width=2)
 
 
-def draw_globe(d, x, y, w, h):
-    """Globe with olive branches (UN / Lebanon report)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx, cy = x + w // 2, y + h // 2
-    d.ellipse([cx - 30, cy - 30, cx + 30, cy + 30], fill=(120, 170, 210), outline=BLUE, width=2)
-    d.ellipse([cx - 30, cy - 30, cx + 30, cy + 30], outline=INK, width=2)
-    # landmasses (abstract)
-    d.ellipse([cx - 20, cy - 18, cx + 2, cy + 2], fill=(90, 150, 90))
-    d.ellipse([cx + 4, cy + 6, cx + 22, cy + 22], fill=(90, 150, 90))
-    # latitude / longitude lines
-    d.ellipse([cx - 30, cy - 30, cx + 30, cy + 30], outline=(255, 255, 255), width=1)
-    d.line([(cx, cy - 30), (cx, cy + 30)], fill=(255, 255, 255), width=1)
-    d.line([(cx - 30, cy), (cx + 30, cy)], fill=(255, 255, 255), width=1)
-    # olive branches below
-    d.arc([cx - 34, cy + 14, cx - 2, cy + 40], start=90, end=270, fill=(90, 150, 90), width=3)
-    d.arc([cx + 2, cy + 14, cx + 34, cy + 40], start=270, end=90, fill=(90, 150, 90), width=3)
+def thumb_train(draw, x, y, s):
+    """Kim's armoured train, Beijing."""
+    frame_thumb(draw, x, y, s, (222, 235, 242))
+    draw.ellipse([x + 74, y + 10, x + 92, y + 28], fill=SUN)
+    # Track.
+    draw.rectangle([x + 6, y + 74, x + s - 6, y + 76], fill=INK)
+    draw.rectangle([x + 6, y + 82, x + s - 6, y + 84], fill=INK)
+    # Two carriages.
+    for cx in (x + 10, x + 54):
+        draw.rectangle([cx, y + 40, cx + 40, y + 74], fill=(46, 92, 150),
+                       outline=INK, width=1)
+        draw.rectangle([cx + 6, y + 48, cx + 16, y + 60], fill=(214, 230, 240))
+        draw.rectangle([cx + 24, y + 48, cx + 34, y + 60], fill=(214, 230, 240))
+    draw.ellipse([x + 20, y + 50, x + 30, y + 60], fill=DEEP_RED)
+    for wx in (x + 20, x + 44, x + 64, x + 86):
+        draw.ellipse([wx - 5, y + 76, wx + 5, y + 86], fill=INK)
 
 
-def draw_bus(d, x, y, w, h):
-    """School bus on a mountain road (Myanmar)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx, cy = x + w // 2, y + h // 2
-    # mountains
-    d.polygon([(x, y + h), (x + 18, cy - 8), (x + 48, y + h)], fill=(150, 178, 140))
-    d.polygon([(x + w, y + h), (x + w - 20, cy - 14), (x + w - 52, y + h)], fill=(134, 164, 126))
-    # road
-    d.polygon([(x, cy + 30), (x + w, cy + 22), (x + w, cy + 34), (x, cy + 42)],
-              fill=(90, 88, 84))
-    # bus body
-    d.rectangle([cx - 36, cy - 16, cx + 36, cy + 12], fill=(240, 200, 60), outline=INK, width=2)
-    d.rectangle([cx - 36, cy - 16, cx + 36, cy - 6], fill=(240, 200, 60), outline=INK, width=1)
-    for wx in (cx - 28, cx - 12, cx + 4, cx + 20):
-        d.rectangle([wx, cy - 12, wx + 10, cy - 2], fill=(220, 232, 238), outline=INK, width=1)
-    d.rectangle([cx + 24, cy - 2, cx + 36, cy + 12], fill=(200, 60, 40), outline=INK, width=1)
-    d.ellipse([cx - 26, cy + 10, cx - 14, cy + 22], fill=(20, 20, 20))
-    d.ellipse([cx + 18, cy + 10, cx + 30, cy + 22], fill=(20, 20, 20))
-    # warning triangle
-    d.polygon([(cx - 2, cy - 30), (cx + 10, cy - 12), (cx - 14, cy - 12)],
-              fill=(232, 120, 40), outline=INK, width=1)
-    d.text((cx - 4, cy - 26), "!", font=font(SANS_B, 10), fill=INK)
+def thumb_boat(draw, x, y, s):
+    """A crowded migrant boat on the Atlantic, Mauritania."""
+    frame_thumb(draw, x, y, s, (214, 232, 240))
+    draw.rectangle([x, y + 58, x + s, y + s], fill=(170, 205, 225))
+    # Hull and mast.
+    draw.polygon([(x + 12, y + 48), (x + 88, y + 48), (x + 78, y + 66),
+                  (x + 22, y + 66)], fill=(150, 105, 60))
+    draw.line([(x + 50, y + 48), (x + 50, y + 22)], fill=INK, width=2)
+    draw.polygon([(x + 50, y + 22), (x + 68, y + 30), (x + 50, y + 38)],
+                 fill=(245, 245, 240))
+    # People aboard.
+    for px in range(x + 20, x + 84, 9):
+        draw.ellipse([px, y + 38, px + 7, y + 45], fill=INK)
+    # Waves.
+    for wy in (y + 76, y + 86):
+        for wx in range(x + 4, x + s - 8, 16):
+            draw.arc([wx, wy, wx + 16, wy + 10], start=180, end=360,
+                     fill=(30, 80, 130), width=2)
 
 
-def draw_capitol(d, x, y, w, h):
-    """US Capitol dome (Washington)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx = x + w // 2
-    # dome
-    d.pieslice([cx - 26, y + 12, cx + 26, y + 56], start=180, end=360, fill=(250, 248, 240),
-               outline=INK, width=2)
-    d.rectangle([cx - 2, y + 4, cx + 2, y + 14], fill=INK)
-    d.ellipse([cx - 4, y + 2, cx + 4, y + 8], fill=GOLD)
-    # drum + wings
-    d.rectangle([cx - 30, y + 52, cx + 30, y + 62], fill=(250, 248, 240), outline=INK, width=2)
-    d.rectangle([cx - 40, y + 62, cx + 40, y + h - 16], fill=(250, 248, 240), outline=INK, width=2)
-    for colx in (cx - 30, cx - 10, cx + 10, cx + 30):
-        d.line([(colx, y + 66), (colx, y + h - 22)], fill=INK, width=2)
-    d.rectangle([cx - 44, y + h - 16, cx + 44, y + h - 10], fill=(120, 110, 96), outline=INK, width=1)
-    # chip motif: small green circuit square
-    d.rectangle([x + 8, y + 8, x + 24, y + 24], fill=(30, 130, 60), outline=INK, width=1)
-    d.rectangle([x + 12, y + 12, x + 20, y + 20], fill=(20, 90, 40))
+def thumb_globe(draw, x, y, s):
+    """The globe and a laurel, Lebanon / the UN report."""
+    frame_thumb(draw, x, y, s, (240, 236, 220))
+    cx, cy, r = x + 50, y + 42, 30
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(120, 180, 210),
+                 outline=INK, width=1)
+    for gx, gy, gr in [(cx - 12, cy - 8, 9), (cx + 12, cy + 10, 8),
+                       (cx + 6, cy - 16, 6)]:
+        draw.ellipse([gx - gr, gy - gr, gx + gr, gy + gr], fill=(90, 160, 90))
+    draw.arc([x + 14, y + 62, x + 46, y + 92], start=90, end=270,
+             fill=(90, 160, 90), width=3)
+    draw.arc([x + 54, y + 62, x + 86, y + 92], start=270, end=90,
+             fill=(90, 160, 90), width=3)
 
 
-def draw_ballot(d, x, y, w, h):
-    """Ballot box with a ticked slip (India)."""
-    d.rectangle([x, y, x + w, y + h], fill=LIGHT, outline=INK, width=2)
-    cx = x + w // 2
-    d.polygon([(cx - 26, y + 28), (cx - 14, y + 12), (cx + 18, y + 12), (cx + 6, y + 28)],
-              fill=(250, 250, 250), outline=INK, width=2)
-    d.line([(cx - 4, y + 18), (cx + 2, y + 24), (cx + 12, y + 14)], fill=(30, 130, 60), width=3)
-    d.rectangle([cx - 34, y + 44, cx + 34, y + h - 14], fill=(70, 90, 130), outline=INK, width=2)
-    d.rectangle([cx - 18, y + 44, cx + 18, y + 52], fill=(20, 20, 20))
-    d.rectangle([cx - 22, y + 64, cx + 22, y + 70], fill=(255, 255, 255))
-    d.rectangle([cx - 22, y + 76, cx + 22, y + 82], fill=(255, 255, 255))
+def thumb_bus(draw, x, y, s):
+    """A yellow school bus leaving a mountain road, Myanmar."""
+    frame_thumb(draw, x, y, s, (238, 234, 214))
+    draw.polygon([(x, y + 78), (x + s, y + 62), (x + s, y + s), (x, y + s)],
+                 fill=(140, 180, 120))
+    draw.polygon([(x, y + 84), (x + s, y + 68), (x + s, y + 80), (x, y + 96)],
+                 fill=(90, 90, 90))
+    # Bus body.
+    draw.rectangle([x + 14, y + 34, x + 86, y + 66], fill=(245, 200, 40),
+                   outline=INK, width=2)
+    draw.polygon([(x + 40, y + 22), (x + 60, y + 22), (x + 50, y + 34)],
+                 fill=ORANGE)
+    for wx in (x + 20, x + 38, x + 56, x + 72):
+        draw.rectangle([wx, y + 40, wx + 12, y + 52], fill=(214, 230, 240),
+                       outline=INK, width=1)
+    for wx in (x + 26, x + 70):
+        draw.ellipse([wx - 6, y + 62, wx + 6, y + 74], fill=INK)
 
 
-# ---------------------------------------------------------------- front page
-STORIES = [
-    ("BEIJING", "Kim ends first state visit to China in 44 years",
-     "Xi Jinping vowed China’s “firm support” as Kim — in Beijing since "
-     "Tuesday aboard his armoured train — heads home on Thursday, the first "
-     "such state visit since 1982.",
-     draw_train),
-    ("MAURITANIA", "224 dead as migrant boat capsizes off Mauritania",
-     "Of 395 people aboard the boat from Bargny, Senegal, bound for Spain’s Canary "
-     "Islands, 171 survived after it capsized near Nouadhibou on Tuesday.",
-     draw_boat),
-    ("LEBANON", "UN: Israel may have committed crimes against humanity",
-     "A UN rights report finds reasonable grounds that Israeli forces committed war "
-     "crimes in Lebanon since March — and that Hezbollah attacks on Israel were war "
-     "crimes too.",
-     draw_globe),
-    ("MYANMAR", "School bus plunges into ravine; 24 killed",
-     "Ten students, three teachers and nine kitchen staff were among the dead when "
-     "the bus from Pyin Oo Lwin to Mandalay left a mountain road on Sunday evening.",
-     draw_bus),
-    ("WASHINGTON", "Nvidia chief faces Senate over chips reaching China",
-     "Jensen Huang testifies before the Senate Banking Committee on Thursday, after "
-     "a 12-hour closed-door grilling on Tuesday over how Nvidia AI chips ended up "
-     "in China.",
-     draw_capitol),
-    ("INDIA", "Modi’s parliament-expansion bills clear first hurdle",
-     "The Lok Sabha passed the Delimitation Bill by 363 votes to 166, the first "
-     "step in a plan to redraw constituencies and expand parliament.",
-     draw_ballot),
+def thumb_capitol(draw, x, y, s):
+    """The US Capitol dome, Washington."""
+    frame_thumb(draw, x, y, s, (238, 234, 220))
+    draw.rectangle([x + 14, y + 76, x + 86, y + 84], fill=(250, 250, 246),
+                   outline=INK, width=1)
+    draw.rectangle([x + 18, y + 62, x + 82, y + 76], fill=(250, 250, 246),
+                   outline=INK, width=1)
+    for cx in (x + 26, x + 40, x + 54, x + 68):
+        draw.rectangle([cx, y + 62, cx + 6, y + 76], fill=(210, 205, 190))
+    draw.pieslice([x + 32, y + 26, x + 68, y + 62], start=180, end=360,
+                  fill=(250, 250, 246), outline=INK, width=1)
+    draw.rectangle([x + 48, y + 16, x + 52, y + 28], fill=INK)
+    draw.line([(x + 50, y + 16), (x + 50, y + 8)], fill=INK, width=1)
+    draw.rectangle([x + 50, y + 8, x + 58, y + 14], fill=(60, 140, 80))
+
+
+def thumb_ballot(draw, x, y, s):
+    """A ballot box with a ticked paper, India."""
+    frame_thumb(draw, x, y, s, (240, 236, 222))
+    # Paper slip going in.
+    draw.polygon([(x + 30, y + 18), (x + 62, y + 18), (x + 58, y + 44),
+                  (x + 34, y + 44)], fill=(250, 250, 246), outline=INK)
+    draw.line([(x + 38, y + 32), (x + 44, y + 38), (x + 56, y + 24)],
+              fill=(60, 140, 80), width=3)
+    # Box.
+    draw.rectangle([x + 22, y + 46, x + 78, y + 84], fill=(46, 92, 150),
+                   outline=INK, width=2)
+    draw.rectangle([x + 38, y + 52, x + 62, y + 56], fill=(20, 40, 70))
+    draw.rectangle([x + 22, y + 84, x + 78, y + 88], fill=(30, 50, 80))
+
+
+THUMB_ARTISTS = {
+    "train": thumb_train,
+    "boat": thumb_boat,
+    "globe": thumb_globe,
+    "bus": thumb_bus,
+    "capitol": thumb_capitol,
+    "ballot": thumb_ballot,
+}
+
+# ---------------------------------------------------------------------------
+# The stories
+# ---------------------------------------------------------------------------
+
+LEAD = {
+    "kicker": "LEAD  \u00b7  KYIV, UKRAINE",
+    "headline": "Russian strikes kill 25 across Ukraine; German embassy hit",
+    "body": ("Drones hit central Kyiv on Wednesday, killing 10 in the "
+             "capital and shattering windows at the German embassy. A strike "
+             "on a Kharkiv bus station killed six more; over 90 were injured."),
+    "source": "\u2014 BBC / Reuters, 3 December 2026",
+    "caption": "Central Kyiv under fire on Wednesday.",
+}
+
+BRIEFS = [
+    {
+        "place": "BEIJING",
+        "art": "train",
+        "headline": "Kim ends first state visit to China in 44 years",
+        "body": ("Xi Jinping vowed China\u2019s \u201cfirm support\u201d as Kim \u2014 "
+                 "in Beijing since Tuesday aboard his armoured train \u2014 "
+                 "heads home on Thursday after arriving on Tuesday."),
+    },
+    {
+        "place": "MAURITANIA",
+        "art": "boat",
+        "headline": "224 dead as migrant boat capsizes off Mauritania",
+        "body": ("Of 395 people aboard the boat from Bargny, Senegal, bound "
+                 "for Spain\u2019s Canary Islands, 171 survived after it "
+                 "capsized near Nouadhibou on Tuesday."),
+    },
+    {
+        "place": "LEBANON",
+        "art": "globe",
+        "headline": "UN: Israel may have committed crimes against humanity",
+        "body": ("A UN rights report finds Israeli forces committed war crimes "
+                 "in Lebanon since March \u2014 and that Hezbollah attacks on "
+                 "Israel were war crimes too."),
+    },
+    {
+        "place": "MYANMAR",
+        "art": "bus",
+        "headline": "School bus plunges into ravine; 24 killed",
+        "body": ("Ten students, three teachers and nine kitchen staff were "
+                 "among the dead when the bus left a mountain road near "
+                 "Mandalay."),
+    },
+    {
+        "place": "WASHINGTON",
+        "art": "capitol",
+        "headline": "Nvidia chief faces Senate over chips reaching China",
+        "body": ("Jensen Huang testifies before the Senate Banking Committee "
+                 "on Thursday, after a 12-hour closed-door grilling on "
+                 "Tuesday."),
+    },
+    {
+        "place": "INDIA",
+        "art": "ballot",
+        "headline": "Modi\u2019s parliament-expansion bills clear first hurdle",
+        "body": ("The Lok Sabha passed the Delimitation Bill by 363 votes to "
+                 "166, the first step in a plan to redraw constituencies."),
+    },
 ]
 
 ALSO_TODAY = [
-    "SYRIA: President Trump cleared Syria to receive US military assistance, a "
-    "further step toward normalising ties with Damascus.",
-    "CRICKET: South Africa beat Bangladesh by six wickets in the first one-day "
-    "international of their series.",
-    "EU: the bloc boarded a suspected Russian shadow-fleet ship in the latest move "
-    "against Moscow’s sanctions-busting oil trade.",
-    "MARKETS: the dollar hit a 19-month high as traders watch the yen.",
+    ("SYRIA: ", "Trump cleared Syria for US military assistance, a further "
+                "step toward normalising ties with Damascus."),
+    ("CRICKET: ", "South Africa beat Bangladesh by six wickets in the first "
+                  "one-day international of their series."),
+    ("EU: ", "The bloc boarded a suspected Russian shadow-fleet ship in the "
+             "latest move against Moscow\u2019s oil trade."),
+    ("MARKETS: ", "The dollar hit a 19-month high as traders watch the yen."),
 ]
 
+FOOTER = ("Sources: BBC, Reuters, AP and wire reports of 3 December 2026"
+          "  \u00b7  Drawn entirely with code \u2014 no photographs")
 
-def build():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    M = 32  # margin
-    d.rectangle([M - 8, M - 8, W - M + 8, H - M + 8], outline=INK, width=2)
-    d.rectangle([M - 3, M - 3, W - M + 3, H - M + 3], outline=INK, width=1)
+# ---------------------------------------------------------------------------
+# Page assembly
+# ---------------------------------------------------------------------------
 
-    # ---- masthead
-    f_mast = font(SERIF_B, 58)
-    f_date = font(SANS_B, 17)
-    f_tag = font(SANS, 15)
-    title = "THE WORLD IN ONE DAY"
-    d.text(((W - d.textlength(title, font=f_mast)) / 2, 36), title, font=f_mast, fill=INK)
-    rule(d, M + 8, 112, W - M - 8, 3)
-    dateline = "THURSDAY 3 DECEMBER 2026  ·  ONE DAY, ONE PAGE"
-    d.text(((W - d.textlength(dateline, font=f_date)) / 2, 122), dateline,
-           font=f_date, fill=RED)
-    tag = "The day's world news, summed up in a single picture"
-    d.text(((W - d.textlength(tag, font=f_tag)) / 2, 146), tag, font=f_tag, fill=GREY)
-    rule(d, M + 8, 172, W - M - 8, 2)
+MARGIN = 36
+RIGHT = SIZE - MARGIN
 
-    # ---- lead story
-    f_kick = font(SANS_B, 15)
-    f_head = font(SERIF_B, 36)
-    f_deck = font(SANS, 17)
-    lx, ly = M + 8, 184
-    d.text((lx, ly), "LEAD  ·  KYIV, UKRAINE", font=f_kick, fill=RED)
-    head = "Russian strikes kill 25 across Ukraine; German embassy hit"
-    y = ly + 26
-    for line in wrap(d, head, f_head, 560):
-        d.text((lx, y), line, font=f_head, fill=INK)
-        y += 44
-    deck = ("Drones hit central Kyiv on Wednesday, killing 10 in the capital "
-            "and shattering windows at the German embassy. A strike on a "
-            "Kharkiv bus station killed six more; over 90 were injured.")
-    y = para(d, lx, y + 8, deck, f_deck, 560, 23)
-    d.text((lx, y + 6), "— BBC / Reuters, 3 December 2026", font=font(SANS, 13), fill=GREY)
 
-    # lead illustration, right of the text
-    ix, iy, iw, ih = 632, 184, 352, 232
-    draw_kyiv(d, ix, iy, iw, ih)
-    d.text((ix, iy + ih + 8), "Central Kyiv under fire on Wednesday.",
-           font=font(SANS, 13), fill=GREY)
+def draw_masthead(draw, fonts):
+    draw_centred(draw, SIZE // 2, 24, "THE WORLD IN ONE DAY",
+                 fonts.masthead)
+    draw_rule(draw, MARGIN, RIGHT, 100, width=3)
+    draw_centred(draw, SIZE // 2, 108,
+                 "THURSDAY 3 DECEMBER 2026  \u00b7  ONE DAY, ONE PAGE",
+                 fonts.dateline, fill=RED)
+    draw_centred(draw, SIZE // 2, 134,
+                 "The day\u2019s world news, summed up in a single picture",
+                 fonts.subtitle, fill=GREY)
+    draw_rule(draw, MARGIN, RIGHT, 160)
 
-    rule(d, M + 8, 442, W - M - 8, 2)
 
-    # ---- supporting grid: 2 columns x 3 rows
-    f_sec = font(SANS_B, 15)
-    d.text((M + 8, 452), "THE DAY IN BRIEF", font=f_sec, fill=INK)
-    rule(d, M + 8, 476, W - M - 8, 1)
-    f_ck = font(SANS_B, 12)
-    f_ch = font(SERIF_B, 19)
-    f_cb = font(SANS, 12)
-    cell_w, cell_h = 464, 124
-    gx0, gy0 = M + 8, 484
-    for i, (kicker, headline, body, art) in enumerate(STORIES):
-        cx = gx0 + (i % 2) * (cell_w + 16)
-        cy = gy0 + (i // 2) * (cell_h + 6)
-        art(d, cx, cy + 4, 96, 96)
-        tx = cx + 108
-        d.text((tx, cy + 2), kicker, font=f_ck, fill=RED)
-        hy = cy + 20
-        for line in wrap(d, headline, f_ch, cell_w - 108):
-            d.text((tx, hy), line, font=f_ch, fill=INK)
-            hy += 23
-        para(d, tx, hy + 2, body, f_cb, cell_w - 108, 16)
-        if i % 2 == 0:
-            d.line([(cx + cell_w + 8, cy), (cx + cell_w + 8, cy + cell_h - 8)],
-                   fill=(200, 192, 176), width=1)
-        if i < 4:
-            rule(d, cx, cy + cell_h - 2, cx + cell_w, 1, fill=(200, 192, 176))
+def draw_lead(draw, fonts):
+    top = 168
+    draw.text((MARGIN, top), LEAD["kicker"], font=fonts.kicker, fill=RED)
+    y = draw_wrapped(draw, MARGIN, top + 24, LEAD["headline"],
+                     fonts.headline, 560, 46)
+    y = draw_wrapped(draw, MARGIN, y + 8, LEAD["body"], fonts.body, 560, 22)
+    draw.text((MARGIN, y + 8), LEAD["source"], font=fonts.source, fill=GREY)
+    # Picture on the right of the lead story.
+    pic_x, pic_y, pic_w, pic_h = 620, top, 368, 210
+    draw_lead_picture(draw, pic_x, pic_y, pic_w, pic_h)
+    draw.text((pic_x, pic_y + pic_h + 6), LEAD["caption"],
+              font=fonts.caption, fill=GREY)
 
-    # ---- also today strip
-    ay = gy0 + 3 * cell_h + 2 * 6 + 8
-    rule(d, M + 8, ay, W - M - 8, 2)
-    d.text((M + 8, ay + 10), "ALSO TODAY", font=f_sec, fill=RED)
-    f_at = font(SANS, 12)
-    y = ay + 34
-    for item in ALSO_TODAY:
-        y = para(d, M + 8, y, "•  " + item, f_at, W - 2 * M - 16, 16)
-        y += 2
 
-    # ---- footer
-    fy = H - M - 12
-    foot = "Sources: BBC, Reuters, AP and wire reports of 3 December 2026  ·  Drawn entirely with code — no photographs"
-    d.text(((W - d.textlength(foot, font=font(SANS, 10))) / 2, fy), foot,
-           font=font(SANS, 10), fill=GREY)
+def draw_brief(draw, fonts, item, x, y, col_w):
+    thumb = 100
+    THUMB_ARTISTS[item["art"]](draw, x, y, thumb)
+    tx = x + thumb + 12
+    tw = col_w - thumb - 12 - 8
+    draw.text((tx, y), item["place"], font=fonts.place, fill=RED)
+    y2 = draw_wrapped(draw, tx, y + 20, item["headline"],
+                      fonts.brief_head, tw, 23)
+    draw_wrapped(draw, tx, y2 + 4, item["body"], fonts.brief_body, tw, 15)
+
+
+def draw_also_today(draw, fonts, y):
+    draw.text((MARGIN, y), "ALSO TODAY", font=fonts.also, fill=RED)
+    y += 26
+    for lead_in, rest in ALSO_TODAY:
+        # First line starts after the bold lead-in; later lines use the
+        # full width. Wrap the remainder word by word by hand.
+        lead_w = text_width(draw, lead_in, fonts.bullet_lead)
+        first_w = RIGHT - MARGIN - lead_w
+        words = rest.split()
+        lines = []
+        current = ""
+        limit = first_w
+        for word in words:
+            trial = word if not current else current + " " + word
+            if text_width(draw, trial, fonts.bullet) <= limit or not current:
+                current = trial
+            else:
+                lines.append(current)
+                current = word
+                limit = RIGHT - MARGIN
+        if current:
+            lines.append(current)
+        draw.text((MARGIN, y), "\u2022  " + lead_in, font=fonts.bullet_lead,
+                  fill=INK)
+        bullet_x = MARGIN + text_width(draw, "\u2022  ", fonts.bullet_lead)
+        draw.text((bullet_x + lead_w, y), lines[0], font=fonts.bullet,
+                  fill=INK)
+        y += 19
+        for extra in lines[1:]:
+            draw.text((bullet_x, y), extra, font=fonts.bullet, fill=INK)
+            y += 19
+    return y
+
+
+def build_poster():
+    fonts = Fonts()
+    img = Image.new("RGB", (SIZE, SIZE), PAPER)
+    draw = ImageDraw.Draw(img)
+
+    # Double rule frame around the whole page.
+    draw.rectangle([10, 10, SIZE - 11, SIZE - 11], outline=INK, width=3)
+    draw.rectangle([18, 18, SIZE - 19, SIZE - 19], outline=INK, width=1)
+
+    draw_masthead(draw, fonts)
+    draw_lead(draw, fonts)
+
+    # "The day in brief": six stories in two columns, three rows.
+    draw_rule(draw, MARGIN, RIGHT, 458, width=2)
+    draw.text((MARGIN, 466), "THE DAY IN BRIEF", font=fonts.section, fill=INK)
+    draw_rule(draw, MARGIN, RIGHT, 494)
+    col_w = (RIGHT - MARGIN) // 2
+    row_y = [502, 620, 738]
+    for i, item in enumerate(BRIEFS):
+        col = i % 2
+        row = i // 2
+        draw_brief(draw, fonts, item, MARGIN + col * col_w, row_y[row], col_w)
+
+    draw_rule(draw, MARGIN, RIGHT, 864)
+    end_y = draw_also_today(draw, fonts, 872)
+    draw_centred(draw, SIZE // 2, end_y + 8, FOOTER, fonts.footer, fill=FAINT)
     return img
 
 
+def main():
+    poster = build_poster()
+    poster.save(OUT_PATH, format="PNG", optimize=True)
+    print(f"Wrote {OUT_PATH} ({poster.size[0]}x{poster.size[1]})")
+
+
 if __name__ == "__main__":
-    build().save("entry.png")
-    print("entry.png written")
+    main()
